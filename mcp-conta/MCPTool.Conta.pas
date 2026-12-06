@@ -36,6 +36,17 @@
              mistyped param comes back with the valid param list, so the
              model fixes the call without asking conta_modulos again.
 
+  A third surface, --tools voz, is for a VOICE assistant (MKAIServer, contract
+  docs/CONTRATO_OMNICANAL_ERP.md §1 of the ERP): ONE tool, conta_voz, whose
+  operation can only be one of the CON_Voz* methods (availability, product
+  search, propose a booking or an order, confirm, cancel). The assistant never
+  gets the rest of the ERP. MKAI adds the argument _mkai (account, assistant,
+  conversation) AFTER its confirmation gate; it is forwarded verbatim inside
+  the params, overwriting whatever the model wrote there. ConServer rejects a
+  CON_Voz* call without it, and the token of the assistant only allows
+  CON_Voz* writes (alcance 'voz'), so a misconfigured broker still cannot
+  write anything else.
+
   Auth is automatic via CONTA_URL / CONTA_LOGIN / CONTA_NIT / CONTA_PASSWORD
   (see MCPTool.ContaClient).
 
@@ -133,14 +144,26 @@ type
       const AuthContext: TAiAuthContext): TJSONObject; override;
   end;
 
+  // conta_voz(operation, params): SOLO las operaciones CON_Voz* (modo voz).
+  TContaVozTool = class(TContaCompactTool)
+  public
+    constructor Create;
+    function Execute(const Arguments: TJSONObject;
+      const AuthContext: TAiAuthContext): TJSONObject; override;
+  end;
+
 // Registers the tools. AReadOnly = query variant. ACompact = the two-tool
-// surface (conta_modulos + conta) instead of one tool per module.
+// surface (conta_modulos + conta) instead of one tool per module. AVoz = the
+// single conta_voz tool (not with AReadOnly: confirming is a write).
 procedure RegisterTools(AServer: TAiMCPServer; AReadOnly: Boolean;
-  ACompact: Boolean = False);
+  ACompact: Boolean = False; AVoz: Boolean = False);
 
 // Resuelve el modo: AValor es lo que vino en --tools; vacio = CONTA_TOOLS.
-// 'compact' = True; 'full' o vacio = False; otro valor = excepcion.
+// 'compact' = True; 'full', 'voz' o vacio = False; otro valor = excepcion.
 function ModoCompacto(const AValor: string): Boolean;
+
+// True si el modo (--tools o CONTA_TOOLS) es 'voz'.
+function ModoVoz(const AValor: string): Boolean;
 
 // Hace que la credencial se tome del header Authorization del request MCP.
 // Llamar SOLO en modo http/sse. En stdio no se llama y se usan las CONTA_*.
@@ -821,6 +844,152 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
+// TContaVozTool (modo voz)
+// ---------------------------------------------------------------------------
+
+// Las operaciones del modo voz: las del catalogo que empiezan por Voz. El
+// catalogo sale del servidor, asi que una operacion Voz nueva aparece sola.
+function OperacionesVoz: TArray<TContaMethodDef>;
+var
+  M: TContaModuleDef;
+  Def: TContaMethodDef;
+begin
+  Result := nil;
+  for M in ContaModules do
+    for Def in M.Methods do
+      if Def.Name.StartsWith('Voz', False) then
+        Result := Result + [Def];
+end;
+
+constructor TContaVozTool.Create;
+var
+  Props, P: TJSONObject;
+  Enum, Req: TJSONArray;
+  Def: TContaMethodDef;
+  Docs: string;
+begin
+  inherited Create;
+  FReadOnly := False;
+  FName := 'conta_voz';
+  Docs := '';
+  Enum := TJSONArray.Create;
+  for Def in OperacionesVoz do
+  begin
+    Enum.Add('CON_' + Def.Name);
+    Docs := Docs + sLineBreak + '- CON_' + Def.Name + ': ' + Def.Doc;
+  end;
+  FDescription :=
+    'Business actions of the company during a conversation with a customer: ' +
+    'book an appointment (cita) or take an order (pedido). Always two steps: ' +
+    'a Proponer operation returns a token and a resumen_hablable; read it to ' +
+    'the customer and call CON_VozConfirmar with that token ONLY after the ' +
+    'customer says yes. Every answer carries resumen_hablable (success) or ' +
+    'error.mensaje_hablable (failure): say that to the customer. Dates in ' +
+    'ISO-8601 with offset, e.g. 2026-12-10T15:00:00-05:00.' + Docs;
+
+  FSchema := TJSONObject.Create;
+  FSchema.AddPair('type', 'object');
+  Props := TJSONObject.Create;
+
+  P := TJSONObject.Create;
+  P.AddPair('type', 'string');
+  P.AddPair('enum', Enum);
+  P.AddPair('description', 'Operation to run (see the tool description).');
+  Props.AddPair('operation', P);
+
+  P := TJSONObject.Create;
+  P.AddPair('type', 'object');
+  P.AddPair('description', 'Params of the operation, as listed in the tool ' +
+    'description, e.g. {"servicio":"REV","max":3}.');
+  Props.AddPair('params', P);
+
+  FSchema.AddPair('properties', Props);
+  Req := TJSONArray.Create;
+  Req.Add('operation');
+  FSchema.AddPair('required', Req);
+end;
+
+function TContaVozTool.Execute(const Arguments: TJSONObject;
+  const AuthContext: TAiAuthContext): TJSONObject;
+var
+  Op, Lista: string;
+  Def, D: TContaMethodDef;
+  Hallada: Boolean;
+  VArgs, VMkai: TJSONValue;
+  Args: TJSONObject;
+  R: TJSONValue;
+begin
+  R := nil;
+  Args := nil;
+  try
+    if not Assigned(Arguments) then
+      raise EContaError.Create('Falta el argumento operation.');
+    Op := Trim(Arguments.GetValue<string>('operation', ''));
+    if Op = '' then
+      Op := Trim(Arguments.GetValue<string>('accion', ''));
+    if Op.StartsWith('CON_', True) then
+      Op := Copy(Op, 5, MaxInt);
+
+    // Solo CON_Voz*: cualquier otra operacion del ERP no existe para la voz,
+    // aunque este en el catalogo.
+    Hallada := False;
+    Lista := '';
+    for D in OperacionesVoz do
+    begin
+      if Lista <> '' then Lista := Lista + ', ';
+      Lista := Lista + 'CON_' + D.Name;
+      if SameText(D.Name, Op) then
+      begin
+        Def := D;
+        Hallada := True;
+      end;
+    end;
+    if not Hallada then
+      raise EContaError.CreateFmt('Operacion desconocida "%s". Operaciones: %s.',
+        [Op, Lista]);
+
+    // params: objeto, o texto JSON (hay modelos que lo mandan serializado)
+    VArgs := Arguments.GetValue('params');
+    if (VArgs = nil) or (VArgs is TJSONNull) then
+      Args := TJSONObject.Create
+    else if VArgs is TJSONObject then
+      Args := TJSONObject(VArgs.Clone)
+    else if (VArgs is TJSONString) and (Trim(TJSONString(VArgs).Value) = '') then
+      Args := TJSONObject.Create
+    else if VArgs is TJSONString then
+    begin
+      R := TJSONObject.ParseJSONValue(TJSONString(VArgs).Value);
+      if not (R is TJSONObject) then
+        raise EContaError.Create('"params" debe ser un objeto JSON.');
+      Args := TJSONObject(R);
+      R := nil;
+    end
+    else
+      raise EContaError.Create('"params" debe ser un objeto JSON.');
+
+    // _mkai lo pone MKAI (no el modelo) en los argumentos de la herramienta:
+    // va dentro de los params, pisando lo que el modelo haya escrito ahi. Sin
+    // el, el ERP responde sin_identidad.
+    Args.RemovePair('_mkai').Free;
+    VMkai := Arguments.GetValue('_mkai');
+    if VMkai is TJSONObject then
+      Args.AddPair('_mkai', TJSONObject(VMkai.Clone));
+
+    R := EjecutarMetodo(Def, Args.ToJSON, '', AuthContext, False);
+    FreeAndNil(Args);
+    Result := TAiMCPResponseBuilder.New.AddText(R.ToString).Build;
+    FreeAndNil(R);
+  except
+    on E: Exception do
+    begin
+      R.Free;
+      Args.Free;
+      Result := ErrorTexto(E.Message);
+    end;
+  end;
+end;
+
+// ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 
@@ -869,16 +1038,42 @@ begin
     Result := False
   else if V = 'compact' then
     Result := True
+  else if V = 'voz' then
+    Result := False
   else
-    raise Exception.CreateFmt('--tools / CONTA_TOOLS: "%s" no es full ni compact', [V]);
+    raise Exception.CreateFmt('--tools / CONTA_TOOLS: "%s" no es full, compact ni voz', [V]);
+end;
+
+function ModoVoz(const AValor: string): Boolean;
+var
+  V: string;
+begin
+  V := LowerCase(Trim(AValor));
+  if V = '' then
+    V := LowerCase(Trim(GetEnvironmentVariable('CONTA_TOOLS')));
+  Result := V = 'voz';
 end;
 
 procedure RegisterTools(AServer: TAiMCPServer; AReadOnly: Boolean;
-  ACompact: Boolean);
+  ACompact: Boolean; AVoz: Boolean);
 var
   Modules: TArray<TContaModuleDef>;
   i: Integer;
 begin
+  if AVoz then
+  begin
+    if AReadOnly then
+      raise Exception.Create('--tools voz no aplica a mcp-conta-query: confirmar una cita o un pedido escribe.');
+    AServer.RegisterTool('conta_voz',
+      function: IAiMCPTool
+      begin
+        Result := TContaVozTool.Create;
+      end);
+    WriteLn(ErrOutput, '[MCPService]   + conta_voz (modo voz, ' +
+      IntToStr(Length(OperacionesVoz)) + ' ops)');
+    Exit;
+  end;
+
   if ACompact then
   begin
     AServer.RegisterTool('conta_modulos',

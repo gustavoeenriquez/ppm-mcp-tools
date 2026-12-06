@@ -70,7 +70,7 @@ begin
   GModules[1].Methods := [
     M('GetEmpresa', 'Retorna configuración de la empresa del tenant en sesión', False),
     M('SaveEmpresa', 'Actualiza la empresa del tenant en sesión. NO crea empresas: el nit_empresa del payload se IGNORA (un admin solo modifica la suya). Para crear una empresa nueva use CrearEmpresa. Params: { razon_social, pais_codigo, moneda_codigo, grupo_niif, decimales, anio_fiscal_mes } — los ausentes no se tocan', True),
-    M('CrearEmpresa', 'Crea una empresa (tenant) NUEVA y su usuario administrador inicial. Falla si el nit_empresa ya existe: para modificar use SaveEmpresa. Requiere perfil ADMIN y que el NIT en sesión esté habilitado para crear empresas (variable de entorno CON_TENANT_ADMIN_NITS en el servidor). Si no se indica admin_login, se replica el usuario que hace la llamada (mismo login y contraseña), de modo que quede acceso inmediato. Params: { nit_empresa, razon_social, pais_codigo, moneda_codigo?, grupo_niif?, decimales?, anio_fiscal_mes?, admin_login?, admin_nombre?, admin_email?, admin_password? } admin_password es SHA-256 hex', True),
+    M('CrearEmpresa', 'Crea una empresa (tenant) NUEVA y su usuario administrador inicial. Falla si el nit_empresa ya existe: para modificar use SaveEmpresa. Requiere perfil ADMIN y que el NIT en sesión esté habilitado para crear empresas (variable de entorno CON_TENANT_ADMIN_NITS en el servidor). Si no se indica admin_login, se replica el usuario que hace la llamada (mismo login y contraseña), de modo que quede acceso inmediato. Params: { nit_empresa, razon_social, pais_codigo, moneda_codigo?, grupo_niif?, decimales?, anio_fiscal_mes?, admin_login?, admin_nombre?, admin_email?, admin_password? } admin_password es SHA-256 hex Desde el panel de un contador asociado (180) la empresa queda suya: entra con un usuario de_asociado con su correo, y debe elegir modulos (modulos: ["ventas", ...]; contabilidad va siempre), max_usuarios y max_sesiones_ia. La plataforma puede mandar modulos y asociado_id, ambos opcionales. Desde el RUT (188): rut { dv, direccion, telefono, email, municipio_dane, actividad_ciiu, responsabilidades_fiscales, representante_legal, representante_legal_id } y rut_archivo { nombre, base64 }, que queda guardado como documento de la empresa.', True),
     M('GetSaldoIA', 'Saldo del tenant en MKAIServer: saldo, plan, tope y gasto del mes. Params: {} — devuelve {error} si el tenant no tiene cuenta de IA.', False),
     M('RecargarIA', 'Inicia una recarga. SOLO ADMIN: es dinero de la empresa. Params: { monto_usd: number } → { url } del checkout de la pasarela.', True),
     M('GetRecargasIA', 'Historial de recargas del tenant. Params: { limite?: int = 50 }', False),
@@ -86,8 +86,8 @@ begin
     M('ChangePassword', 'Cambia la contraseña del usuario en sesión Params: { password_actual, password_nueva } — ambos SHA-256 hex', True),
     M('GetPermisos', 'Retorna permisos por módulo de un usuario Params: { login: string } — solo ADMIN puede consultar otros; el propio usuario se retorna siempre', False),
     M('SavePermisos', 'Guarda permisos de un usuario. Solo ADMIN. Params: { login: string, permisos: { modulo: bool, ... } }', True),
-    M('GetConfigEmail', 'Obtiene la configuración SMTP de la empresa', False),
-    M('SaveConfigEmail', 'Guarda la configuración SMTP. Params: { smtp_host, smtp_port, smtp_usuario, smtp_password, smtp_ssl, remitente_email, remitente_nombre, activo }', True),
+    M('GetConfigEmail', 'Obtiene la configuración SMTP de la empresa: { smtp_host, smtp_port, smtp_usuario, smtp_ssl, remitente_email, remitente_nombre, activo, clave_configurada }. La clave NUNCA se devuelve (SEC-04).', False),
+    M('SaveConfigEmail', 'Guarda la configuración SMTP. Params: { smtp_host, smtp_port, smtp_usuario, smtp_password (vacio = no cambiar; se guarda cifrada), smtp_ssl, remitente_email, remitente_nombre, activo }', True),
     M('TestEmail', 'Envía un email de prueba al usuario autenticado. Params: {}', True),
     M('EnviarResumenPeriodo', 'Envía resumen del período a los suscriptores. Params: { anio, mes }', True),
     M('GetSuscriptores', 'Lista suscriptores de notificaciones', False),
@@ -340,7 +340,7 @@ begin
     M('ImportarActivosFijos', 'Params: { activos: [{codigo, descripcion, categoria?, fecha_adquisicion, valor_adquisicion, valor_residual?, vida_util_meses, metodo?, cuenta_activo, cuenta_dep_acum, cuenta_gasto_dep, activo?}] }', True),
     M('ImportarNovedades', 'Params: { novedades: [{anio, mes, empleado_tipo_id, empleado_numero_id, tipo_novedad, dias, descripcion?}] }', True),
     M('ImportarRetenciones', 'Params: { retenciones: [{codigo, nombre, tipo, base_calculo?, tarifa, cuenta_debito, cuenta_credito, activo?}] }', True),
-    M('ImportarSaldosInventario', 'Params: { saldos: [{articulo_codigo, bodega_codigo, cantidad, costo_unitario}] }', True)
+    M('ImportarSaldosInventario', 'Params: { saldos: [{articulo_codigo, bodega_codigo, cantidad, costo_unitario}], fecha_corte? } IN-25: deja un movimiento SALDO_INICIAL en el kardex (uno por articulo y bodega; reimportar lo reemplaza). fecha_corte por defecto: el dia anterior a la primera transaccion de la empresa.', True)
   ];
 
   // Nomina (32 ops)
@@ -354,10 +354,10 @@ begin
     M('EmitirAjusteNomina', 'Nomina de ajuste: reemplazar / eliminar (migracion 085)', True),
     M('GetParametrosLegales', 'Salario minimo, auxilio de transporte... por año, con su norma (084)', False),
     M('GetEmpleados', '', False),
-    M('SaveEmpleado', 'Crea o actualiza un empleado (vinculacion). Lo que no se mande se conserva; en uno nuevo las cuentas contables se copian del ultimo empleado de la empresa: NO mandar cuentas salvo que el usuario las de. Params: { tipo_id (CC|CE|PA...), numero_id, nombres, apellidos, cargo, fecha_ingreso (YYYY-MM-DD), salario_basico (mensual), tipo_contrato (INDEFINIDO|FIJO|OBRA|APRENDIZ), nivel_riesgo_arl (clase de riesgo ARL 1-5), salario_integral?, activo?, cuenta_salarios?, cuenta_prestaciones?, cuenta_aportes_emp?, cuenta_pagar_emp?, cuenta_pagar_seg? }', True),
+    M('SaveEmpleado', 'Crea o actualiza un empleado (vinculacion). Lo que no se mande se conserva; en uno nuevo las cuentas contables se copian del ultimo empleado de la empresa: NO mandar cuentas salvo que el usuario las de. Params: { tipo_id (CC|CE|PA...), numero_id, nombres, apellidos, cargo, fecha_ingreso (YYYY-MM-DD), salario_basico (mensual), tipo_contrato (INDEFINIDO|FIJO|OBRA|APRENDIZ), nivel_riesgo_arl (clase de riesgo ARL 1-5), salario_integral?, activo?, cuenta_salarios?, cuenta_prestaciones?, cuenta_aportes_emp?, cuenta_pagar_emp?, cuenta_pagar_seg?, PILA (169): pila_eps?, pila_afp?, pila_ccf? (codigos de las administradoras de la empresa), pila_tipo_cotizante? (01), pila_subtipo? (00), pila_extranjero_no_pension?, pila_tarifa_arl? (%), pila_municipio_dane?, pila_actividad_arl? (7 digitos), pila_centro_trabajo? }', True),
     M('ImportarEmpleados', 'Importa empleados desde Excel (UPSERT por tipo_id+numero_id) Params: { empleados: [{tipo_id, numero_id, nombres, apellidos, cargo?, fecha_ingreso, tipo_contrato, salario_basico, dias_trabajados_mes?, cuenta_salarios, cuenta_prestaciones, cuenta_aportes_emp, cuenta_pagar_emp, cuenta_pagar_seg}] } Returns: { guardados: int, errores: [{indice, mensaje}] }', True),
     M('GetNovedades', 'Params: { anio, mes, empleado_tipo_id?, empleado_numero_id? }', False),
-    M('SaveNovedad', 'Novedad de AUSENCIA del mes, en dias: INCAPACIDAD y LICENCIA_NP descuentan dias al liquidar; VACACIONES y OTRO son informativas. Las horas extras NO son novedad: van con UpdateNominaEmpleado (horas por tipo y cantidad). Params: { id?, anio, mes, empleado_tipo_id, empleado_numero_id, tipo_novedad (INCAPACIDAD|LICENCIA_NP|VACACIONES|OTRO), dias, descripcion }', True),
+    M('SaveNovedad', 'Novedad de AUSENCIA del mes, en dias: incapacidades, licencias de maternidad o paternidad y LICENCIA_NP descuentan dias al liquidar; VACACIONES y LICENCIA_REMUNERADA se pagan como salario; OTRO es informativa. Las fechas y el valor reconocido (incapacidad o licencia) los exige la planilla PILA (169). Las horas extras NO son novedad: van con UpdateNominaEmpleado (horas por tipo y cantidad). Params: { id?, anio, mes, empleado_tipo_id, empleado_numero_id, tipo_novedad (INCAPACIDAD|INCAPACIDAD_LABORAL|LICENCIA_MATERNIDAD|LICENCIA_PATERNIDAD| LICENCIA_REMUNERADA|LICENCIA_NP|VACACIONES|OTRO), dias?, fecha_inicio?, fecha_fin? (YYYY-MM-DD, dentro del mes; sin dias se cuentan de las fechas), valor?, descripcion }', True),
     M('DeleteNovedad', 'Params: { id }', True),
     M('GetDescuentos', 'Params: { empleado_tipo_id, empleado_numero_id, solo_activos? }', False),
     M('SaveDescuento', 'Params: { id?, empleado_tipo_id, empleado_numero_id, tipo_descuento, descripcion, valor_mensual, activo, fecha_inicio, fecha_fin? }', True),
@@ -373,7 +373,7 @@ begin
     M('ContabilizarProvisiones', 'Contabiliza las provisiones del mes. Se liquidan antes con LiquidarProvisiones. Params: { anio, mes, comp_tipo? (NOM) }', True),
     M('GetAcumuladoNomina', 'Totales por empleado agrupados por mes — Params: { anio, empleado_tipo_id?, empleado_numero_id? }', False),
     M('GetCertificado220', 'Params: { anio, empleado_tipo_id, empleado_numero_id }', False),
-    M('LiquidacionDefinitiva', 'Calcula liquidación al retirar un empleado Params: { empleado_tipo_id, empleado_numero_id, fecha_retiro, causa_retiro }', False),
+    M('LiquidacionDefinitiva', 'Calcula liquidación al retirar un empleado Params: { empleado_tipo_id, empleado_numero_id, fecha_retiro, causa_retiro }', True),
     M('GetConceptosNomina', 'Params: {}', False),
     M('SaveConceptoNomina', 'Params: { id?, codigo, nombre, tipo, es_constitutivo, porcentaje?, activo }', True),
     M('IniciarConceptosNomina', 'Params: {} — siembra conceptos sistema para la empresa si no existen', True),
@@ -391,10 +391,10 @@ begin
     M('SaveCategoriaInv', '', True),
     M('GetArticulos', 'Artículos Params: { buscar?, tipo?, activo?, categoria_id? }', False),
     M('GetArticulo', 'Params: { codigo }', False),
-    M('SaveArticulo', '', True),
+    M('SaveArticulo', '`nuevo` (opcional): true = crear (rechaza si el codigo ya existe; no pisa); false = editar (rechaza si no existe). Sin `nuevo` actualiza o crea. Al CREAR mande siempre nuevo: true.', True),
     M('DeleteArticulo', 'Params: { codigo }', True),
     M('GetBodegas', 'Bodegas Params: { solo_activas? }', False),
-    M('SaveBodega', '', True),
+    M('SaveBodega', '`nuevo` (opcional): true = crear (rechaza si el codigo ya existe; no pisa); false = editar (rechaza si no existe). Sin `nuevo` actualiza o crea. Al CREAR mande siempre nuevo: true.', True),
     M('SetBodegaPorDefecto', 'Fija la bodega por defecto de la empresa (091). Solo ADMIN. Params: { codigo }. Es la de los productos sin bodega propia y la que propone el formulario al crear un producto.', True),
     M('SaveArmado', 'Toma productos del inventario y arma uno nuevo para la venta, en un solo paso: crea el producto (o usa uno existente), da de baja los componentes a costo promedio, da entrada al producto con la suma y, si las cuentas de inventario difieren, hace el comprobante. Params: { fecha?, cantidad? (1), notas?, producto: { codigo? (vacio = ARM-nnnnn), nombre, precio_venta, tarifa_iva, bodega_codigo?, unidad_medida? }, componentes: [{ articulo_codigo, bodega_codigo?, cantidad }] }', True),
     M('GetArmados', 'Params: { fecha_desde?, fecha_hasta? }', False),
@@ -474,12 +474,12 @@ begin
     M('GetAnticiposProveedor', 'Params: { tipo_id, numero_id } -> { saldo, movimientos }', False),
     M('AplicarAnticipoAP', 'Cruza el saldo a favor contra una factura. Params: { factura_id, valor, fecha? }', True),
     M('ReembolsoAnticipoAP', 'El proveedor devuelve el dinero. Params: { tipo_id, numero_id, valor, cuenta_banco_codigo, fecha?, notas? }', True),
-    M('GetAPFacturas', 'Lista facturas de proveedores con filtros opcionales Params: { estado?, tercero?, vencidas? }', False),
+    M('GetAPFacturas', 'Lista facturas de proveedores con filtros opcionales Params: { estado?, tercero?, vencidas? } Params: {estado?, tercero?, vencidas?, buscar? (proveedor, identificacion o numero), limite? (500, max 20001), offset?}', False),
     M('GetAPFactura', 'Retorna una factura de proveedor con sus ítems Params: { id: int }', False),
     M('SaveAPFactura', 'Crea o actualiza una factura de proveedor (cabecera + ítems) Params: { id?, tercero_tipo_id, tercero_numero_id, numero_factura_proveedor, fecha_factura, fecha_vencimiento, concepto?, ref_externa?, centro_operacion_codigo?, items:[{linea, descripcion, cuenta_gasto?, articulo_codigo?, cantidad, valor_unitario, impuesto_pct, retencion_pct}] } ref_externa hace la llamada idempotente (HIS): editable se actualiza, contabilizada/pagada se devuelve tal cual. Un item con articulo_codigo y sin cuenta_gasto debita la cuenta de INVENTARIO (la del articulo o la default de config inventario) — el kardex lo escribe CON_SaveEntradaInventario por el mismo valor. (101) retenciones_detalle?: [{codigo, base?}] del catalogo con_retenciones (reemplaza a retencion_pct por linea); items[].impuestos?: [codigos de con_impuestos]. Sin retenciones_detalle todo funciona como antes.', True),
     M('AprobarAPFactura', 'Aprueba una factura de proveedor (RECIBIDA/REVISADA → APROBADA) Params: { id: int }', True),
     M('ContabilizarAPFactura', 'Contabiliza una factura de proveedor: genera comprobante contable Params: { id: int, comp_tipo: string }', True),
-    M('AnularAPFactura', 'Anula una factura de proveedor (solo si no está contabilizada) Params: { id: int, motivo? }', True),
+    M('AnularAPFactura', 'Anula una factura de proveedor, tambien contabilizada (CP-25, uConAnulacionesCompras.inc): comprobante de reversa, inventario y saldo. Rechaza si tiene pagos, cruces o notas vivas. Params: { id, motivo, fecha? (hoy) }', True),
     M('GetAPPagos', 'Lista pagos a proveedores con filtros opcionales Params: { estado?, fecha_desde?, fecha_hasta? }', False),
     M('SaveAPPago', 'Crea o actualiza un pago a proveedores y aplica a facturas Params: { id?, fecha, forma_pago, cuenta_banco_codigo, numero_referencia?, notas?, facturas:[{factura_id, valor_aplicado}] }', True),
     M('ContabilizarAPPago', 'Contabiliza un pago a proveedor: genera comprobante contable Params: { id: int, comp_tipo: string }', True),
@@ -499,7 +499,7 @@ begin
     M('ContabilizarMovimiento', 'Contabiliza un movimiento de tesorería pendiente Params: { id, comp_tipo, cuenta_destino? }', True),
     M('GetProgramacionPagos', 'Retorna programación de pagos con filtros opcionales Params: { tipo?, estado?, fecha_desde?, fecha_hasta? }', False),
     M('SaveProgramacionPago', 'Crea o actualiza un registro de programación de pagos Params: { id?, fecha_programada, tipo, concepto, valor, caja_codigo, ap_factura_id?, venta_id?, tercero_tipo_id?, tercero_numero_id? }', True),
-    M('EjecutarPago', 'Ejecuta un pago programado: genera movimiento de tesorería automático Params: { id }', True),
+    M('EjecutarPago', 'Ejecuta un pago programado: genera movimiento de tesorería automático. Si apunta a una factura de proveedor (PAGO) o de venta (COBRO), crea y contabiliza el pago AP o el recibo de caja (PA-01). Params: { id }', True),
     M('SaveTransferencia', 'Crea o actualiza una transferencia entre cajas Params: { id?, fecha, caja_origen, caja_destino, valor, concepto, referencia? }', True),
     M('ContabilizarTransferencia', 'Contabiliza una transferencia entre cajas Params: { id, comp_tipo }', True)
   ];
@@ -518,7 +518,7 @@ begin
     M('SaveTareaCobranza', 'Crea (id=0) o actualiza (id>0) una tarea de cobranza Params: { id?, tercero_tipo_id, tercero_numero_id, gestor_login, tipo, fecha_programada, fecha_ejecutada?, resultado, fecha_promesa_pago?, valor_prometido?, notas? }', True),
     M('GetConfigCobranza', 'Retorna la configuración de recordatorios para la empresa', False),
     M('SaveConfigCobranza', 'Guarda configuración de recordatorios (UPSERT) Params: { dias_antes_vencimiento, dias_despues_vencimiento, plantilla_email_previo?, plantilla_email_vencido?, activo }', True),
-    M('EnviarRecordatorios', 'Procesa y registra recordatorios automáticos según config activa', True),
+    M('EnviarRecordatorios', 'Envía ya los recordatorios de hoy por el correo de la empresa (INM-10, 202). Returns: { total, enviados, errores, detalle: [{ factura, email, tipo, dias, error? }] }', True),
     M('GetRecibosCaja', 'Lista recibos de caja con filtros opcionales Params: { tercero_numero_id?, fecha_desde?, fecha_hasta?, estado? }', False),
     M('SaveReciboCaja', 'Crea (id=0) o actualiza (id>0) recibo con aplicaciones a facturas Params: { id?, fecha, tercero_tipo_id, tercero_numero_id, tercero_nombre?, concepto?, valor_total, forma_pago, banco?, numero_cheque?, referencia?, cuenta_caja?, ref_externa?, aplicaciones: [{documento_id, valor_aplicado}] } ref_externa hace la llamada idempotente para integradores (HIS): BORRADOR con la misma ref se actualiza; APLICADO/ANULADO se devuelve tal cual sin crear un recibo nuevo.', True),
     M('ContabilizarRecibo', 'Genera asiento contable (DEBE cuenta_caja / HABER cuenta_deudores) Params: { id, comp_tipo }', True),
@@ -540,14 +540,14 @@ begin
   GModules[23].Title := 'Punto de venta (POS)';
   GModules[23].Desc := 'POS: cajas, turnos, ventas rapidas, medios de pago y cierres';
   GModules[23].Methods := [
-    M('GetTurnoActivo', 'Sin params — devuelve turno activo del usuario o vacio', False),
-    M('AbrirTurno', 'Params: { saldo_inicial }', True),
+    M('GetTurnoActivo', 'Sin params — devuelve turno activo del usuario (con su caja) o vacio', False),
+    M('AbrirTurno', 'Params: { saldo_inicial, caja_codigo? (obligatoria si la empresa tiene cajas POS) }', True),
     M('CerrarTurno', 'Params: { id, saldo_final?, notas? }', True),
-    M('POSCobrar', 'Params: { turno_id, tipo_codigo, fecha, tercero_tipo_id?, tercero_numero_id?, forma_pago, efectivo_recibido?, items:[{articulo_codigo?,descripcion, cantidad,precio_unitario,descuento_pct,iva_pct}] }', True),
+    M('POSCobrar', 'Params: { turno_id, fecha, tercero_tipo_id?, tercero_numero_id? (vacio = consumidor final), forma_pago: EFECTIVO|TARJETA|TRANSFERENCIA, efectivo_recibido?, items:[{articulo_codigo?,descripcion,cantidad,precio_unitario,descuento_pct,iva_pct}] }', True),
     M('GetMovimientosCaja', 'POS-2: Historial / movimientos / reporte de turno Params: { turno_id }', False),
     M('SaveMovimientoCaja', 'Params: { turno_id, tipo, concepto, monto }', True),
-    M('GetVentasPOSByTurno', 'Params: { turno_id }', False),
-    M('GetReporteCierreTurno', 'Params: { turno_id }', False),
+    M('GetVentasPOSByTurno', 'Params: { turno_id } Returns: ventas del turno con documento electronico, devuelto y anulada', False),
+    M('GetReporteCierreTurno', 'Params: { turno_id } Totales netos de anulaciones (notas credito facturadas)', False),
     M('GetReportePOSDiario', 'POS-3: Reportes analíticos Params: { desde, hasta }', False),
     M('GetReportePOSHoras', 'Params: { desde, hasta }', False),
     M('GetTopProductosPOS', 'Params: { desde, hasta }', False),
@@ -557,10 +557,10 @@ begin
     M('SaveBOM', 'Params: { id?, producto_codigo, cantidad_producida, notas?, items:[] }', True),
     M('GetOrdenesProduccion', 'Params: { estado? }', False),
     M('GetOrdenProduccion', 'Params: { id }', False),
-    M('SaveOrdenProduccion', 'Params: { id?, bom_id?, producto_codigo, descripcion, cantidad_planificada, fecha_inicio?, fecha_fin_planificada?, bodega_destino_id?, notas?, materiales:[] }', True),
-    M('IniciarOrdenProduccion', 'Params: { id }', True),
-    M('CompletarOrdenProduccion', 'Params: { id, cantidad_producida }', True),
-    M('CancelarOrdenProduccion', 'Params: { id }', True),
+    M('SaveOrdenProduccion', 'Crea (o edita en BORRADOR) una orden. Params: { id?, producto_codigo, cantidad_planificada, descripcion, bom_id? (la versión APROBADA vigente a la fecha de la orden) o usar_lista_vigente: true (la busca el servidor), fecha_inicio?, fecha_fin_planificada?, bodega_origen_codigo?, bodega_destino_codigo?, notas?, materiales?: [{materia_prima_codigo, descripcion, cantidad_planificada, unidad?, desperdicio_pct?, bodega_codigo?, lote?, seriales?}] } (con lista, las cantidades salen de la lista). Todo o nada. -> {id}', True),
+    M('IniciarOrdenProduccion', 'Pasa la orden a EN_PROCESO y consume sus materias primas al costo de la fecha. Params: { id, fecha?, consumir? }', True),
+    M('CompletarOrdenProduccion', 'Entra el producto terminado y contabiliza. Params: { id, cantidad_producida, fecha?, final? (false = entrega parcial) }', True),
+    M('CancelarOrdenProduccion', 'Cancela la orden y devuelve lo consumido exacto. Params: { id, fecha? }', True),
     M('GetResumenManufactura', 'MFG-3 Dashboard Params: { fecha_desde, fecha_hasta }', False),
     M('GetProduccionPeriodo', 'Params: { fecha_desde, fecha_hasta }', False),
     M('GetTopProductosProducidos', 'Params: { fecha_desde, fecha_hasta }', False),
@@ -583,18 +583,24 @@ begin
     M('ToggleFormaPago', 'Params: { id, activa }', True)
   ];
 
-  // CRM y conversaciones (26 ops)
+  // CRM y conversaciones (32 ops)
   GModules[24].Tool := 'conta_crm';
   GModules[24].Title := 'CRM y conversaciones';
   GModules[24].Desc := 'CRM: oportunidades, pipelines, campanas; mensajeria Twilio/WhatsApp y conversaciones';
   GModules[24].Methods := [
+    M('VozDisponibilidad', 'Huecos libres para una cita. Params: { servicio? (codigo del tipo de cita; sin el, el primero), desde? (ISO-8601, por omision ahora), hasta? (por omision desde + 7 dias), max? (5, hasta 20) }', False),
+    M('VozBuscarProducto', 'Productos para un pedido, con precio y existencia. Params: { texto (nombre o codigo), max? (5) }', False),
+    M('VozProponerCita', 'Propone una cita y aparta el hueco 10 min; NO agenda. Leer el resumen_hablable al cliente y, si dice que si, llamar VozConfirmar con el token. Params: { inicio (ISO-8601 de un hueco), servicio?, cliente: {telefono?, documento?, nombre?} (al menos uno; nombre si es nuevo), nota? }', True),
+    M('VozProponerPedido', 'Propone un pedido para un cliente registrado; NO lo crea. Leer el resumen_hablable y, si el cliente dice que si, llamar VozConfirmar con el token. Params: { cliente: {telefono?, documento?, nombre?}, items: [{codigo? o texto?, cantidad}], entrega? (texto libre), nota? }', True),
+    M('VozConfirmar', 'Unica escritura: agenda la cita o crea el pedido propuesto. Solo despues del si del cliente. Idempotente: repetirla devuelve lo mismo. Params: { token (el de VozProponerCita/VozProponerPedido) }', True),
+    M('VozCancelar', 'Cancela una propuesta, o una cita o pedido confirmado EN ESTA conversacion y que no haya avanzado. Params: { token? (propuesta o ya confirmado) o ref? ("cita:<id>" o "pedido:<id>") }', True),
     M('GetProspectos', 'Retorna lista de prospectos con filtros opcionales Params: { estado?, asignado_a?, busqueda? }', False),
     M('SaveProspecto', 'Crea o actualiza un prospecto Params: { id?, nombre, empresa, cargo, email, telefono, ciudad, origen, estado, asignado_a, notas }', True),
     M('ConvertirProspecto', 'Convierte un prospecto en tercero Params: { id, tipo_id, numero_id }', True),
     M('GetOportunidades', 'Retorna lista de oportunidades con filtros opcionales Params: { etapa?, responsable? }', False),
     M('SaveOportunidad', 'Crea o actualiza una oportunidad Params: { id?, nombre, etapa, valor_estimado, probabilidad_pct, fecha_cierre_estimada?, responsable_login?, descripcion?, motivo_perdida?, tercero_tipo_id?, tercero_numero_id?, prospecto_id?, cotizacion_id?, moneda_codigo? }', True),
     M('GetActividadesCRM', 'Retorna lista de actividades CRM con filtros opcionales Params: { responsable?, estado?, oportunidad_id? }', False),
-    M('SaveActividadCRM', 'Crea o actualiza una actividad CRM Params: { id?, tipo, asunto, fecha_programada?, fecha_realizada?, duracion_min?, responsable_login?, descripcion?, resultado?, estado?, tercero_tipo_id?, tercero_numero_id?, oportunidad_id?, prospecto_id? }', True),
+    M('SaveActividadCRM', 'Crea o actualiza una actividad CRM Params: { id?, tipo, asunto, fecha_programada?, fecha_realizada?, duracion_min?, responsable_login?, descripcion?, resultado?, estado?, tercero_tipo_id?, tercero_numero_id?, oportunidad_id?, prospecto_id?, resultado_opcion? } Valida el tipo contra con_crm_tipos_actividad (181): resultado de la lista al pasar a REALIZADO y vencimiento si el tipo lo pide', True),
     M('GetTwilioConfig', 'Retorna config Twilio del tenant (sin auth_token por seguridad)', False),
     M('SaveTwilioConfig', 'Guarda credenciales Twilio. auth_token solo se actualiza si viene en el payload. Params: { account_sid, auth_token?, sms_from, whatsapp_from, activo }', True),
     M('TestTwilio', 'Envia mensaje de prueba. Params: { canal: "SMS|WHATSAPP", destinatario: "+57..." }', True),

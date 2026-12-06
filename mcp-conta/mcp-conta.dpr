@@ -35,7 +35,7 @@ begin
     else if SameText(ParamStr(i), '--tools') and (i < ParamCount) then
     begin
       // full = 25 herramientas (una por modulo); compact = conta_modulos +
-      // conta. Sin la opcion se mira CONTA_TOOLS; sin las dos, full.
+      // conta; voz = conta_voz, solo CON_Voz* (asistente de voz de MKAI). Sin la opcion se mira CONTA_TOOLS; sin las dos, full.
       Inc(i);
       Tools := ParamStr(i);
     end
@@ -56,13 +56,13 @@ begin
       MCPServer := TAiMCPStdioServer.Create(nil);
 
     MCPServer.ServerName         := 'mcp-conta';
-    MCPServer.ServerVersion := '1.1.4';
+    MCPServer.ServerVersion := '1.2.0';
     MCPServer.Port               := Port;
     MCPServer.CorsEnabled        := True;
     MCPServer.CorsAllowedOrigins := '*';
 
     MCPTool.Conta.RegisterTools(MCPServer, { AReadOnly } False,
-      MCPTool.Conta.ModoCompacto(Tools));
+      MCPTool.Conta.ModoCompacto(Tools), MCPTool.Conta.ModoVoz(Tools));
 
     // En red, la credencial la pone el llamante en el header y este proceso
     // solo la reenvia. En stdio se usan las CONTA_* del entorno.

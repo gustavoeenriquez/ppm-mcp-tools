@@ -62,7 +62,7 @@ begin
     MCPServer.CorsAllowedOrigins := '*';
 
     MCPTool.Conta.RegisterTools(MCPServer, { AReadOnly } True,
-      MCPTool.Conta.ModoCompacto(Tools));
+      MCPTool.Conta.ModoCompacto(Tools), MCPTool.Conta.ModoVoz(Tools));
 
     // En red, la credencial la pone el llamante en el header y este proceso
     // solo la reenvia. En stdio se usan las CONTA_* del entorno.
