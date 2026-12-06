@@ -392,7 +392,9 @@
     "GetVozSalientesConfig",
     "SaveVozSalientesConfig",
     "SaveVozNoLlamar",
-    "EjecutarRecordatoriosVoz"
+    "EjecutarRecordatoriosVoz",
+    "DevolverAlAsistente",
+    "GetPlantillasWhatsApp"
   ],
   "modulos": [
     {
